@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd -P -- "$(dirname -- "$0")" && pwd)
+host=${ROBOT_HOST:-robot-pi}
+
+usage() {
+    cat <<'EOF'
+Usage: ./robotctl COMMAND [OPTIONS]
+Set ROBOT_HOST to an SSH alias or user@hostname (default: robot-pi).
+
+  deploy                        Upload and activate a new release
+  rollback                      Select the previous release
+  version                       Show the selected release
+  setup [csi|usb]               Install Pi dependencies and the user service
+  ssh | doctor                  Open a shell or print board diagnostics
+  run [ARGS...] | gui [ARGS...] Run your program in the foreground
+  view [CAMERA OPTIONS]         Show OpenCV windows over SSH X11
+  calibrate [CAMERA OPTIONS]    Tune HSV thresholds over SSH X11
+  preview [CAMERA OPTIONS]      Open an SSH tunnel to a browser camera preview
+  snapshot [CAMERA OPTIONS]     Save one frame to captures/
+  record [CAMERA OPTIONS]       Record a short video in captures/
+  pull [DIRECTORY]              Copy captures from the Pi (default: ./captures)
+  start | stop | restart        Control the headless user service
+  status | logs                 Show service status or follow its log file
+  hotspot [ACTION]              Manage the Pi's Wi-Fi access point
+EOF
+}
+
+if [[ $# == 0 || $1 == --help || $1 == -h ]]; then
+    usage
+    exit 0
+fi
+
+if [[ ! $host =~ ^([[:alnum:]_.-]+@)?[[:alnum:]_][[:alnum:]_.-]*$ ]]; then
+    echo "Invalid ROBOT_HOST. Use an SSH alias or user@hostname." >&2
+    exit 2
+fi
+
+ssh_options=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
+
+# OpenSSH joins command arguments for the remote shell. Quote each value there.
+remote() {
+    local options=() command argument
+    while [[ $1 != -- ]]; do
+        options+=("$1")
+        shift
+    done
+    shift
+    command=$1
+    shift
+    for argument; do
+        argument=${argument//\'/\'\\\'\'}
+        command+=" '$argument'"
+    done
+    ssh "${ssh_options[@]}" "${options[@]}" "$host" "$command"
+}
+
+release() {
+    remote -- 'bash -s --' "$@" < "$root/pi/release"
+}
+
+command=$1
+shift
+case "$command" in
+    deploy)
+        name=$(release stage)
+        if [[ ! $name =~ ^r-[[:alnum:]]{8}$ ]]; then
+            echo "Unexpected release name from $host: $name" >&2
+            exit 1
+        fi
+        rsync -a -e 'ssh -o ServerAliveInterval=10 -o ServerAliveCountMax=3' \
+            --exclude='.git/' --exclude='/app/config' --exclude='/app/data' \
+            --exclude='/app/captures' --exclude='/app/logs' --exclude='__pycache__/' --exclude='*.pyc' \
+            --exclude='.venv/' --exclude='.env' --exclude='.DS_Store' \
+            -- "$root/app" "$root/pi" "$host:robot/releases/$name/"
+        release activate "$name"
+        ;;
+    rollback|version) release "$command" ;;
+    setup) remote -t -- 'exec "$HOME/robot/current/pi/setup"' "$@" ;;
+    ssh) ssh "${ssh_options[@]}" "$host" "$@" ;;
+    doctor) remote -- 'bash -s' < "$root/pi/doctor" ;;
+    run) remote -t -- 'exec "$HOME/robot/current/pi/run" app' "$@" ;;
+    gui|view|calibrate)
+        if [[ $command == gui ]]; then
+            args=(app "$@")
+        else
+            args=(camera "$command" "$@")
+        fi
+        remote -t -Y -o ControlPath=none -- \
+            'export QT_QPA_PLATFORM=xcb; exec "$HOME/robot/current/pi/run"' "${args[@]}"
+        ;;
+    preview)
+        port=${ROBOT_PREVIEW_PORT:-8765}
+        if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+            echo "ROBOT_PREVIEW_PORT must be between 1 and 65535." >&2
+            exit 2
+        fi
+        echo "When the preview starts, open http://127.0.0.1:$port/"
+        remote -t -o ExitOnForwardFailure=yes -o ControlPath=none \
+            -L "127.0.0.1:$port:127.0.0.1:8765" -- \
+            'exec "$HOME/robot/current/pi/run" camera preview' "$@"
+        ;;
+    snapshot|record)
+        remote -t -- 'exec "$HOME/robot/current/pi/run" camera' "$command" "$@"
+        ;;
+    pull)
+        destination=${1:-"$root/captures"}
+        mkdir -p -- "$destination"
+        rsync -av -- "$host:robot/captures/" "$destination/"
+        ;;
+    start|stop|restart)
+        remote -- 'systemctl --user' "$command" robot.service
+        ;;
+    status) remote -- 'systemctl --user --no-pager status robot.service' ;;
+    logs) remote -t -- 'exec tail -n 50 -F "$HOME/robot/logs/robot.log"' ;;
+    hotspot) remote -t -- 'exec "$HOME/robot/current/pi/hotspot"' "$@" ;;
+    *) usage >&2; exit 2 ;;
+esac

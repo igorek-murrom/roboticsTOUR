@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+root=$HOME/robot
+
+select_release() {
+    local name=$1 temporary
+    temporary=$(mktemp -d "$root/.switch.XXXXXXXX")
+    ln -s -- "releases/$name" "$temporary/current"
+    mv -Tf -- "$temporary/current" "$root/current"
+    rmdir -- "$temporary"
+    printf 'Active: %s\n' "$name"
+}
+
+action=${1:-}
+if [[ $action == stage ]]; then
+    mkdir -p -- "$root/"{releases,config,data,captures,logs}
+    path=$(mktemp -d "$root/releases/r-XXXXXXXX")
+    printf '%s\n' "${path##*/}"
+    exit
+fi
+
+if [[ ! -d $root/releases ]]; then
+    echo 'No releases yet. Run ./robotctl deploy.' >&2
+    exit 1
+fi
+exec 8>"$root/.deploy.lock"
+flock -x 8
+active=$(readlink "$root/current" || true)
+
+case "$action" in
+    activate)
+        name=${2:-}
+        if [[ ! $name =~ ^r-[[:alnum:]]{8}$ ]]; then
+            echo "Invalid release name: $name" >&2
+            exit 2
+        fi
+        path=$root/releases/$name
+        if [[ $active == "releases/$name" ]]; then
+            printf 'Active: %s\n' "$name"
+            exit
+        fi
+        if [[ ! -x $path/pi/run || ! -d $path/app || -e $path/.previous ]]; then
+            echo "Cannot activate release: $name" >&2
+            exit 1
+        fi
+        for directory in config data captures logs; do
+            ln -s -- "../../../$directory" "$path/app/$directory"
+        done
+        printf '%s\n' "$active" > "$path/.previous"
+        select_release "$name"
+        ;;
+    rollback)
+        previous=''
+        if [[ -n $active ]]; then
+            read -r previous < "$root/$active/.previous"
+        fi
+        if [[ ! $previous =~ ^releases/r-[[:alnum:]]{8}$ || ! -x $root/$previous/pi/run ]]; then
+            echo 'No previous release is available.' >&2
+            exit 1
+        fi
+        select_release "${previous##*/}"
+        ;;
+    version)
+        if [[ -z $active ]]; then
+            echo 'No active release.' >&2
+            exit 1
+        fi
+        printf '%s\n' "${active##*/}"
+        ;;
+    *) exit 2 ;;
+esac

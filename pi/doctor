@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -u
+
+section() { printf '\n== %s ==\n' "$1"; }
+
+section 'Board / OS'
+if [[ -r /proc/device-tree/model ]]; then
+    tr -d '\000' < /proc/device-tree/model
+    printf '\n'
+fi
+if [[ -r /etc/os-release ]]; then
+    . /etc/os-release
+    printf '%s (%s)\n' "$PRETTY_NAME" "${VERSION_CODENAME:-unknown}"
+fi
+uname -m
+free -h
+df -h "$HOME"
+if command -v vcgencmd >/dev/null; then
+    vcgencmd measure_temp
+    vcgencmd get_throttled
+fi
+
+section 'Network'
+ip -br address
+if command -v nmcli >/dev/null; then
+    nmcli -f DEVICE,TYPE,STATE,CONNECTION device status
+    wifi=$(nmcli -t -f DEVICE,TYPE device status | awk -F: '$2 == "wifi" {print $1; exit}')
+    if [[ -n $wifi ]]; then
+        nmcli -f GENERAL.DEVICE,WIFI-PROPERTIES.AP device show "$wifi"
+    fi
+fi
+
+section 'Cameras and interfaces'
+if command -v rpicam-hello >/dev/null; then rpicam-hello --list-cameras; fi
+if command -v v4l2-ctl >/dev/null; then v4l2-ctl --list-devices; fi
+for device in /dev/gpiochip* /dev/i2c-* /dev/serial0 /dev/ttyUSB* /dev/ttyACM*; do
+    if [[ -e $device ]]; then ls -l -- "$device"; fi
+done
+id
+
+section 'Python'
+python=python3
+if [[ -x $HOME/robot/.venv/bin/python ]]; then python=$HOME/robot/.venv/bin/python; fi
+"$python" - <<'PY'
+import importlib.util
+import sys
+
+print(sys.executable, sys.version.split()[0])
+for module in ("cv2", "picamera2", "gpiozero", "serial"):
+    print(module, "available" if importlib.util.find_spec(module) else "missing")
+if importlib.util.find_spec("cv2"):
+    import cv2
+
+    print("OpenCV", cv2.__version__)
+    for line in cv2.getBuildInformation().splitlines():
+        if line.strip().startswith("GUI:"):
+            print(line.strip())
+PY

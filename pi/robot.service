@@ -1,0 +1,13 @@
+[Unit]
+Description=Robotics Tournament robot
+
+[Service]
+Type=exec
+ExecStart=%h/robot/current/pi/run app
+WorkingDirectory=%h/robot
+TimeoutStopSec=10
+StandardOutput=append:%h/robot/logs/robot.log
+StandardError=inherit
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export ROBOT_ROOT=$HOME/robot
+export PYTHONUNBUFFERED=1
+if [[ -x $ROBOT_ROOT/.venv/bin/python ]]; then
+    export PATH="$ROBOT_ROOT/.venv/bin:$PATH"
+fi
+
+script_dir=$(cd -P -- "$(dirname -- "$0")" && pwd)
+cd -- "$script_dir/../app"
+exec 9>"$ROBOT_ROOT/.run.lock"
+if ! flock -n 9; then
+    echo 'Robot or camera is already running. Stop it first (./robotctl stop or Ctrl+C).' >&2
+    exit 1
+fi
+
+mode=${1:-app}
+if (( $# > 0 )); then
+    shift
+fi
+case "$mode" in
+    app)
+        if [[ -f config/run.sh ]]; then
+            exec bash config/run.sh "$@"
+        fi
+        exec python3 main.py "$@"
+        ;;
+    camera) exec python3 -m robot.camera_cli "$@" ;;
+    *) echo "Unknown launch mode: $mode" >&2; exit 2 ;;
+esac

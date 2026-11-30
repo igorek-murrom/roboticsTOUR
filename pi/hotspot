@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+profile=robot-hotspot
+case "${1:-status}" in
+    prepare)
+        ssid=${2:-Robot-Team}
+        interface=${3:-wlan0}
+        channel=${4:-6}
+        if [[ ! $ssid =~ ^[[:alnum:]_.-]{1,32}$ || ! $interface =~ ^[[:alnum:]_.-]+$ ]]; then
+            echo 'Use letters, digits, dot, underscore or hyphen in the SSID and interface.' >&2
+            exit 2
+        fi
+        if [[ ! $channel =~ ^(1|6|11)$ ]]; then
+            echo 'Choose channel 1, 6 or 11.' >&2
+            exit 2
+        fi
+        if [[ $(nmcli -g WIFI-PROPERTIES.AP device show "$interface") != yes ]]; then
+            echo "Access point mode is unavailable on $interface." >&2
+            exit 1
+        fi
+        if nmcli connection show id "$profile" >/dev/null 2>&1; then
+            echo "Profile already exists: $profile. Use up, or remove it first to change settings." >&2
+            exit 1
+        fi
+        sudo -v
+        IFS= read -r -s -p 'WPA2 passphrase (8-63 ASCII characters): ' password
+        printf '\n'
+        if [[ ! $password =~ ^[[:print:]]{8,63}$ ]]; then
+            echo 'Use 8-63 printable ASCII characters.' >&2
+            exit 2
+        fi
+        # Feed the secret through stdin to keep it out of sudo and process arguments.
+        psk=${password//\\/\\\\}
+        psk=${psk// /\\s}
+        sudo -n bash -c '
+            set -euo pipefail
+            path=/etc/NetworkManager/system-connections/robot-hotspot.nmconnection
+            temporary=$(mktemp "${path%/*}/.robot-hotspot.XXXXXXXX")
+            trap '\''rm -f -- "$temporary"'\'' EXIT
+            cat > "$temporary"
+            ln -- "$temporary" "$path"
+            if ! nmcli connection load "$path"; then
+                rm -- "$path"
+                exit 1
+            fi
+        ' <<EOF
+[connection]
+id=$profile
+type=wifi
+interface-name=$interface
+autoconnect=false
+
+[wifi]
+mode=ap
+band=bg
+channel=$channel
+ssid=$ssid
+
+[wifi-security]
+key-mgmt=wpa-psk
+proto=rsn;
+psk=$psk
+
+[ipv4]
+method=shared
+address1=10.77.0.1/24
+
+[ipv6]
+method=disabled
+EOF
+        printf 'Saved %s. Activate from USB or a local console with ./robotctl hotspot up.\n' "$ssid"
+        ;;
+    up) sudo nmcli connection up id "$profile" ;;
+    down) sudo nmcli connection down id "$profile" ;;
+    auto) sudo nmcli connection modify id "$profile" connection.autoconnect yes connection.autoconnect-priority 90 ;;
+    manual) sudo nmcli connection modify id "$profile" connection.autoconnect no ;;
+    status) nmcli -f NAME,TYPE,DEVICE,AUTOCONNECT connection show ;;
+    *) echo 'Usage: ./robotctl hotspot [status|prepare [SSID] [IFACE] [CHANNEL]|up|down|auto|manual]' >&2; exit 2 ;;
+esac

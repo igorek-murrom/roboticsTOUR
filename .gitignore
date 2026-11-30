@@ -1,0 +1,10 @@
+/app/data/
+/app/config/
+/app/captures/
+/app/logs/
+/captures/
+/.venv/
+__pycache__/
+*.py[cod]
+.env
+.DS_Store

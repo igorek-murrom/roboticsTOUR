@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( EUID == 0 )); then
+    echo 'Run as the SSH user. Setup calls sudo when needed.' >&2
+    exit 2
+fi
+
+camera=${1:-csi}
+packages=(rsync xauth iw dnsmasq-base python3-venv python3-opencv v4l-utils
+    i2c-tools python3-serial python3-gpiozero python3-lgpio)
+case "$camera" in
+    csi) packages+=(python3-picamera2 rpicam-apps-lite) ;;
+    usb) ;;
+    *) echo 'Usage: ./robotctl setup [csi|usb]' >&2; exit 2 ;;
+esac
+
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+snippet=/etc/ssh/sshd_config.d/00-robot-x11.conf
+if ! sudo test -e "$snippet"; then
+    printf 'X11Forwarding yes\n' | sudo tee "$snippet" >/dev/null
+    if ! sudo /usr/sbin/sshd -t; then
+        sudo rm -- "$snippet"
+        exit 1
+    fi
+fi
+sudo /usr/sbin/sshd -t
+sudo systemctl reload ssh.service
+
+script_dir=$(cd -P -- "$(dirname -- "$0")" && pwd)
+unit_dir=${XDG_CONFIG_HOME:-"$HOME/.config"}/systemd/user
+install -Dm644 "$script_dir/robot.service" "$unit_dir/robot.service"
+systemctl --user daemon-reload
+echo 'Ready. Try ./robotctl doctor, then run or preview.'
