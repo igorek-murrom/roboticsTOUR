@@ -8,8 +8,11 @@ select_release() {
     local name=$1 temporary
     temporary=$(mktemp -d "$root/.switch.XXXXXXXX")
     ln -s -- "releases/$name" "$temporary/current"
+    # Persist the uploaded tree and rollback link before switching the active version.
+    sync -f "$root"
     mv -Tf -- "$temporary/current" "$root/current"
     rmdir -- "$temporary"
+    sync -f "$root"
     printf 'Active: %s\n' "$name"
 }
 
@@ -53,8 +56,8 @@ case "$action" in
         ;;
     rollback)
         previous=''
-        if [[ -n $active ]]; then
-            read -r previous < "$root/$active/.previous"
+        if [[ -n $active && -f $root/$active/.previous ]]; then
+            read -r previous < "$root/$active/.previous" || true
         fi
         if [[ ! $previous =~ ^releases/r-[[:alnum:]]{8}$ || ! -x $root/$previous/pi/run ]]; then
             echo 'No previous release is available.' >&2

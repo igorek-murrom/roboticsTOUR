@@ -16,15 +16,19 @@ def stop_event():
 
 def wait_for_start(pin, stop):
     """Wait for a new press on an active-low button using a BCM pin number."""
-    from gpiozero import Button
+    from .gpio import open_device
 
-    with Button(pin, pull_up=True, bounce_time=0.05) as button:
+    with open_device("Button", pin, pull_up=True, bounce_time=0.05) as button:
         logging.info("Waiting for start button on BCM GPIO %d", pin)
-        # A button held while booting must be released before we arm.
-        while button.is_pressed:
-            if stop.wait(0.02):
-                return False
-        while not button.is_pressed:
-            if stop.wait(0.02):
-                return False
-        return not stop.is_set()
+        return wait_for_button(button, stop)
+
+
+def wait_for_button(button, stop):
+    # A button held while booting must be released before we arm.
+    while button.is_pressed:
+        if stop.wait(0.02):
+            return False
+    while not button.is_pressed:
+        if stop.wait(0.02):
+            return False
+    return not stop.is_set()

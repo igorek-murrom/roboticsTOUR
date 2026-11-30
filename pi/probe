@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -u
+
+root=$HOME/robot
+active=$(readlink "$root/current" 2>/dev/null || true)
+model=$(uname -m)
+if [[ -r /proc/device-tree/model ]]; then
+    model=$(tr -d '\000' < /proc/device-tree/model)
+fi
+
+lock_held() {
+    if [[ -r $1 ]] && ! (flock -sn 9) 9< "$1"; then
+        printf '1'
+    else
+        printf '0'
+    fi
+}
+
+service=unavailable
+service_load=unavailable
+if state=$(systemctl --user show robot.service -p ActiveState -p LoadState 2>/dev/null); then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            ActiveState) service=$value ;;
+            LoadState) service_load=$value ;;
+        esac
+    done <<< "$state"
+fi
+
+printf 'reachable=1\nrelease=%s\nservice=%s\nservice_load=%s\nbusy=%s\ndebug=%s\nmodel=%s\n' \
+    "${active##*/}" "$service" "$service_load" "$(lock_held "$root/.run.lock")" \
+    "$(lock_held "$root/.debug.lock")" "$model"

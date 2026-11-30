@@ -4,6 +4,7 @@ from pathlib import Path
 
 import cv2
 
+from .files import write_json
 from .vision import color_mask
 
 
@@ -41,10 +42,7 @@ def calibrate_frames(frames):
             if key in (27, ord("q")) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                 break
             if key == ord("s"):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = path.with_suffix(".tmp")
-                temporary.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-                temporary.replace(path)
+                write_json(path, settings)
                 logging.info("Saved %s", path)
     finally:
         cv2.destroyAllWindows()

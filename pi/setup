@@ -10,9 +10,9 @@ camera=${1:-csi}
 packages=(rsync xauth iw dnsmasq-base python3-venv python3-opencv v4l-utils
     i2c-tools python3-serial python3-gpiozero python3-lgpio)
 case "$camera" in
-    csi) packages+=(python3-picamera2 rpicam-apps-lite) ;;
+    csi|both) packages+=(python3-picamera2 rpicam-apps-lite) ;;
     usb) ;;
-    *) echo 'Usage: ./robotctl setup [csi|usb]' >&2; exit 2 ;;
+    *) echo 'Usage: ./robotctl setup [csi|usb|both]' >&2; exit 2 ;;
 esac
 
 sudo apt-get update

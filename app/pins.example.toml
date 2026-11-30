@@ -1,0 +1,13 @@
+# Example for the Pi Zero 40-pin header. Adjust to the actual wiring.
+# Copy to ~/robot/config/pins.toml on the Pi.
+
+[pins.start]
+bcm = 17             # Physical pin 11
+mode = "button"      # The button connects GPIO17 to GND
+pull = "up"
+debounce_ms = 50
+
+[pins.status_led]
+bcm = 27             # Physical pin 13
+mode = "led"
+active_high = true   # Anode through a resistor to GPIO27, cathode to GND

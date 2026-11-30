@@ -12,8 +12,11 @@ Set ROBOT_HOST to an SSH alias or user@hostname (default: robot-pi).
   deploy                        Upload and activate a new release
   rollback                      Select the previous release
   version                       Show the selected release
-  setup [csi|usb]               Install Pi dependencies and the user service
+  setup [csi|usb|both]           Install Pi dependencies and the user service
   ssh | doctor                  Open a shell or print board diagnostics
+  probe                        Print connection, release and process status
+  gpio [ACTION]                 Show pinout, validate names or test a configured pin
+  panel                        Open the desktop control panel on this computer
   run [ARGS...] | gui [ARGS...] Run your program in the foreground
   view [CAMERA OPTIONS]         Show OpenCV windows over SSH X11
   calibrate [CAMERA OPTIONS]    Tune HSV thresholds over SSH X11
@@ -38,6 +41,13 @@ if [[ ! $host =~ ^([[:alnum:]_.-]+@)?[[:alnum:]_][[:alnum:]_.-]*$ ]]; then
 fi
 
 ssh_options=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
+terminal=(-t)
+if [[ ${ROBOT_BATCH:-0} == 1 ]]; then
+    ssh_options=(-o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1
+        -o ServerAliveInterval=3 -o ServerAliveCountMax=2 -o ControlPath=none)
+    terminal=(-T)
+fi
+rsync_shell="ssh ${ssh_options[*]}"
 
 # OpenSSH joins command arguments for the remote shell. Quote each value there.
 remote() {
@@ -60,16 +70,25 @@ release() {
     remote -- 'bash -s --' "$@" < "$root/pi/release"
 }
 
+preview_port() {
+    port=${ROBOT_PREVIEW_PORT:-8765}
+    if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+        echo "ROBOT_PREVIEW_PORT must be between 1 and 65535." >&2
+        exit 2
+    fi
+}
+
 command=$1
 shift
 case "$command" in
+    panel) exec python3 "$root/desktop/panel.py" "$@" ;;
     deploy)
         name=$(release stage)
         if [[ ! $name =~ ^r-[[:alnum:]]{8}$ ]]; then
             echo "Unexpected release name from $host: $name" >&2
             exit 1
         fi
-        rsync -a -e 'ssh -o ServerAliveInterval=10 -o ServerAliveCountMax=3' \
+        rsync -a -e "$rsync_shell" \
             --exclude='.git/' --exclude='/app/config' --exclude='/app/data' \
             --exclude='/app/captures' --exclude='/app/logs' --exclude='__pycache__/' --exclude='*.pyc' \
             --exclude='.venv/' --exclude='.env' --exclude='.DS_Store' \
@@ -80,40 +99,68 @@ case "$command" in
     setup) remote -t -- 'exec "$HOME/robot/current/pi/setup"' "$@" ;;
     ssh) ssh "${ssh_options[@]}" "$host" "$@" ;;
     doctor) remote -- 'bash -s' < "$root/pi/doctor" ;;
-    run) remote -t -- 'exec "$HOME/robot/current/pi/run" app' "$@" ;;
+    probe) remote -T -- 'bash -s' < "$root/pi/probe" ;;
+    run) remote "${terminal[@]}" -- 'exec "$HOME/robot/current/pi/run" app' "$@" ;;
+    gpio) remote "${terminal[@]}" -- 'exec "$HOME/robot/current/pi/run" gpio' "$@" ;;
+    debug)
+        forward_x11=0
+        if [[ ${1:-} == --x11 ]]; then
+            forward_x11=1
+            shift
+        fi
+        if [[ ${1:-} == -- ]]; then
+            shift
+        fi
+        if (( forward_x11 )); then
+            remote -T -Y -o ControlPath=none -- \
+                'if [ -z "${DISPLAY:-}" ]; then echo "X11 forwarding unavailable." >&2; exit 1; fi
+                 export QT_QPA_PLATFORM=xcb
+                 exec python3 "$HOME/robot/current/pi/lease.py" start app' "$@"
+        else
+            remote -T -- 'exec python3 "$HOME/robot/current/pi/lease.py" start app' "$@"
+        fi
+        ;;
+    debug-stop) remote -T -- 'exec python3 "$HOME/robot/current/pi/lease.py" stop' ;;
     gui|view|calibrate)
         if [[ $command == gui ]]; then
             args=(app "$@")
         else
             args=(camera "$command" "$@")
         fi
-        remote -t -Y -o ControlPath=none -- \
+        remote "${terminal[@]}" -Y -o ControlPath=none -- \
             'export QT_QPA_PLATFORM=xcb; exec "$HOME/robot/current/pi/run"' "${args[@]}"
         ;;
     preview)
-        port=${ROBOT_PREVIEW_PORT:-8765}
-        if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
-            echo "ROBOT_PREVIEW_PORT must be between 1 and 65535." >&2
-            exit 2
-        fi
+        preview_port
         echo "When the preview starts, open http://127.0.0.1:$port/"
-        remote -t -o ExitOnForwardFailure=yes -o ControlPath=none \
-            -L "127.0.0.1:$port:127.0.0.1:8765" -- \
-            'exec "$HOME/robot/current/pi/run" camera preview' "$@"
+        if [[ ${ROBOT_BATCH:-0} == 1 ]]; then
+            remote -T -o ExitOnForwardFailure=yes -o ControlPath=none \
+                -L "127.0.0.1:$port:127.0.0.1:8765" -- \
+                'exec python3 "$HOME/robot/current/pi/lease.py" start camera preview' "$@"
+        else
+            remote -t -o ExitOnForwardFailure=yes -o ControlPath=none \
+                -L "127.0.0.1:$port:127.0.0.1:8765" -- \
+                'exec "$HOME/robot/current/pi/run" camera preview' "$@"
+        fi
+        ;;
+    app-preview)
+        preview_port
+        exec ssh "${ssh_options[@]}" -n -T -N -o ExitOnForwardFailure=yes -o ControlPath=none \
+            -L "127.0.0.1:$port:127.0.0.1:8765" "$host"
         ;;
     snapshot|record)
-        remote -t -- 'exec "$HOME/robot/current/pi/run" camera' "$command" "$@"
+        remote "${terminal[@]}" -- 'exec "$HOME/robot/current/pi/run" camera' "$command" "$@"
         ;;
     pull)
         destination=${1:-"$root/captures"}
         mkdir -p -- "$destination"
-        rsync -av -- "$host:robot/captures/" "$destination/"
+        rsync -av -e "$rsync_shell" -- "$host:robot/captures/" "$destination/"
         ;;
     start|stop|restart)
         remote -- 'systemctl --user' "$command" robot.service
         ;;
     status) remote -- 'systemctl --user --no-pager status robot.service' ;;
-    logs) remote -t -- 'exec tail -n 50 -F "$HOME/robot/logs/robot.log"' ;;
+    logs) remote "${terminal[@]}" -- 'exec tail -n 50 -F "$HOME/robot/logs/robot.log"' ;;
     hotspot) remote -t -- 'exec "$HOME/robot/current/pi/hotspot"' "$@" ;;
     *) usage >&2; exit 2 ;;
 esac
