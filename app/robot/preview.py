@@ -1,5 +1,8 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from select import select
+from socket import MSG_PEEK
 from threading import Condition, Thread
+from time import monotonic
 from urllib.parse import urlsplit
 
 import cv2
@@ -22,6 +25,7 @@ class Preview:
         self.condition = Condition()
         self.frame_number = 0
         self.jpeg = b""
+        self.published_at = 0.0
         self.closed = False
         self.server = ThreadingHTTPServer(("127.0.0.1", port), PreviewHandler)
         self.server.preview = self
@@ -45,7 +49,14 @@ class Preview:
             raise RuntimeError("Cannot encode preview frame.")
         with self.condition:
             self.jpeg = image.tobytes()
+            self.published_at = monotonic()
             self.frame_number += 1
+            self.condition.notify_all()
+
+    def clear(self):
+        """Remove the cached image while its source is paused."""
+        with self.condition:
+            self.jpeg = b""
             self.condition.notify_all()
 
 
@@ -84,10 +95,21 @@ class PreviewHandler(BaseHTTPRequestHandler):
         seen = 0
         while True:
             with preview.condition:
-                preview.condition.wait_for(lambda: preview.closed or preview.frame_number != seen)
+                ready = preview.condition.wait_for(
+                    lambda: preview.closed or (preview.jpeg and preview.frame_number != seen
+                                               and monotonic() - preview.published_at < 3),
+                    timeout=1.0,
+                )
                 if preview.closed:
                     return
-                seen = preview.frame_number
-                jpeg = preview.jpeg
+                if ready:
+                    seen = preview.frame_number
+                    jpeg = preview.jpeg
+            if not ready:
+                # Clients can close their tunnels while waiting for a paused camera.
+                readable, _, _ = select([self.connection], [], [], 0)
+                if readable and not self.connection.recv(1, MSG_PEEK):
+                    return
+                continue
             header = f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n\r\n"
             self.wfile.write(header.encode("ascii") + jpeg + b"\r\n")

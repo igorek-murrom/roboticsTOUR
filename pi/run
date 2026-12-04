@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# camera-tools-v1
 set -euo pipefail
 
 export ROBOT_ROOT=$HOME/robot
@@ -20,9 +21,20 @@ if [[ $mode == gpio ]]; then
     esac
 fi
 
-exec 9>"$ROBOT_ROOT/.run.lock"
+case "$mode" in
+    app|gpio)
+        lock=.run.lock
+        busy='The program or a GPIO test is already running. Stop it first.'
+        ;;
+    camera)
+        lock=.camera-tools.lock
+        busy='A standalone camera tool is already running. Close it before running another.'
+        ;;
+    *) echo "Unknown launch mode: $mode" >&2; exit 2 ;;
+esac
+exec 9>"$ROBOT_ROOT/$lock"
 if ! flock -n 9; then
-    echo 'Robot or camera is already running. Stop it first (./robotctl stop or Ctrl+C).' >&2
+    echo "$busy" >&2
     exit 1
 fi
 
@@ -35,5 +47,4 @@ case "$mode" in
         ;;
     camera) exec python3 -m robot.camera_cli "$@" ;;
     gpio) exec python3 -m robot.gpio "$@" ;;
-    *) echo "Unknown launch mode: $mode" >&2; exit 2 ;;
 esac

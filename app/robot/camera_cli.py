@@ -9,7 +9,7 @@ from time import monotonic
 import cv2
 
 from .calibrate import calibrate_frames
-from .camera import CameraOptions, open_camera
+from .camera import CameraBusy, CameraOptions, CameraTimeout, DiagnosticFrames, open_camera
 from .lifecycle import stop_event
 from .preview import Preview
 from .vision import process_frame
@@ -45,7 +45,14 @@ def paced_frames(frames, fps, stop):
         if frame is None:
             return
         yield frame
-        stop.wait(max(0, delay - (monotonic() - started)))
+        remaining = max(0, delay - (monotonic() - started))
+        if isinstance(frames, DiagnosticFrames):
+            while remaining > 0 and not stop.is_set():
+                frames.check_priority()
+                stop.wait(min(remaining, 0.1))
+                remaining = delay - (monotonic() - started)
+        else:
+            stop.wait(remaining)
 
 
 def view_frames(frames, mode):
@@ -63,11 +70,26 @@ def view_frames(frames, mode):
         cv2.destroyAllWindows()
 
 
-def preview_frames(frames, mode):
-    with Preview() as preview:
-        logging.info("Browser preview listening on Pi loopback port 8765")
-        for frame in frames:
-            preview.publish(display_frame(frame, mode))
+def preview_frames(options, mode, port, stop):
+    with Preview(port=port) as preview:
+        logging.info("Browser preview listening on Pi loopback port %d", port)
+        paused = ""
+        while not stop.is_set():
+            try:
+                with open_camera(options, diagnostic=True) as source:
+                    for frame in paced_frames(source, options.fps, stop):
+                        preview.publish(display_frame(frame, mode))
+                        if paused:
+                            logging.info("Diagnostic preview resumed")
+                            paused = ""
+                return
+            except (CameraBusy, CameraTimeout) as error:
+                preview.clear()
+                reason = str(error)
+                if paused != reason:
+                    logging.info("Diagnostic preview paused: %s", reason)
+                    paused = reason
+                stop.wait(0.3 if isinstance(error, CameraBusy) else 1.0)
 
 
 def record_frames(frames, mode, fps, seconds):
@@ -107,6 +129,7 @@ def parse_args():
     parser.add_argument("--fps", type=float, default=8)
     parser.add_argument("--mode", choices=("raw", "processed", "both"))
     parser.add_argument("--seconds", type=float, default=5, help="Recording duration")
+    parser.add_argument("--port", type=int, default=8765, help="Loopback port for preview")
     args = parser.parse_args()
     if args.source == "file" and not args.file:
         parser.error("--source file requires --file")
@@ -116,6 +139,8 @@ def parse_args():
         parser.error("fps must be positive and finite")
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error("seconds must be positive and finite")
+    if not 1 <= args.port <= 65535:
+        parser.error("port must be between 1 and 65535")
     if args.mode is None:
         args.mode = "both" if args.action in {"view", "preview"} else "raw"
     return args
@@ -133,14 +158,15 @@ def main():
     stop = stop_event()
     options = CameraOptions(args.source, args.device, args.file, args.width, args.height, args.fps)
     try:
-        with open_camera(options) as source:
+        if args.action == "preview":
+            preview_frames(options, args.mode, args.port, stop)
+            return 0
+        with open_camera(options, diagnostic=True) as source:
             frames = paced_frames(source, args.fps, stop)
             if args.action == "view":
                 view_frames(frames, args.mode)
             elif args.action == "calibrate":
                 calibrate_frames(frames)
-            elif args.action == "preview":
-                preview_frames(frames, args.mode)
             elif args.action == "record":
                 record_frames(frames, args.mode, args.fps, args.seconds)
             else:

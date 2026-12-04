@@ -10,7 +10,7 @@ try:
 
     from PIL import Image, ImageTk
 
-    from transport import HOST_PATTERN, Command, Video, local_port
+    from transport import HOST_PATTERN, Command, Video, local_ports
 except ImportError as error:
     raise SystemExit(f"Для панели нужны Python, Tk и Pillow на ноутбуке ({error}).") from error
 
@@ -45,8 +45,12 @@ class Panel:
         self.tasks = {}
         self.retiring = []
         self.video = None
+        self.app_video = None
+        self.app_video_port = None
+        self.video_started_at = 0.0
         self.image = None
         self.frame_at = 0.0
+        self.frame_from_app = False
         self.close_at = None
         self.buttons = []
 
@@ -272,7 +276,7 @@ class Panel:
     def control(self, action):
         if self.launch("control", (action,), "ops", timeout=25):
             self.write("ops", f"\n$ robotctl {action}\n")
-            if action != "stop":
+            if action != "stop" and self.tabs.select() != str(self.pages["camera"]):
                 self.tabs.select(self.pages["logs"])
 
     def debug(self, x11):
@@ -289,28 +293,30 @@ class Panel:
             self.write("console", f"$ robotctl debug {shlex.join((*options, '--', *args))}\n", clear=True)
 
     def stop_debug(self):
-        for key in ("console", "video"):
-            task = self.tasks.get(key)
-            if task and task.command.lease:
-                task.command.cancel()
+        if task := self.tasks.get("console"):
+            task.command.cancel()
         if self.connected and self.state.get("debug") == "1":
             self.launch("control", ("debug-stop",), "ops", timeout=15)
         self.next_probe = 0.0
 
     def start_video(self, test):
         try:
-            port = local_port()
+            ports = local_ports(2 if test else 1)
         except OSError as error:
             self.camera_status.configure(text=f"Локальный порт недоступен: {error}")
             return
+        port = ports[0]
+        app_port = ports[-1]
         if test:
             width, height = self.size.get().split("×")
             args = ("preview", "--source", self.source.get(), "--device", self.device.get().strip() or "0",
                     "--width", width, "--height", height, "--fps", self.fps.get(), "--mode", self.mode.get())
         else:
             args = ("app-preview",)
-        if self.launch("video", args, "ops", lease=test, port=port):
-            self.video = Video(port)
+        if self.launch("video", args, "ops", lease=test, port=port, app_port=app_port if test else None):
+            self.video = Video(port) if test else None
+            self.app_video_port = app_port
+            self.video_started_at = monotonic()
             self.view.configure(text="Ожидание кадра", image="")
             self.camera_status.configure(text="Открываю SSH-туннель…")
 
@@ -320,11 +326,15 @@ class Panel:
         self.clear_video()
 
     def clear_video(self, message="Проверка камеры или кадры программы"):
-        if self.video:
-            self.video.stop.set()
+        for reader in (self.video, self.app_video):
+            if reader:
+                reader.stop.set()
         self.video = None
+        self.app_video = None
+        self.app_video_port = None
         self.image = None
         self.frame_at = 0.0
+        self.frame_from_app = False
         self.view.configure(text=message, image="")
         self.camera_status.configure(text="")
 
@@ -347,14 +357,12 @@ class Panel:
         return self.can_operate() and self.state.get("release")
 
     def can_debug(self):
-        video = self.tasks.get("video")
         return (self.connected and self.state.get("release") and self.state.get("busy") == "0"
                 and "console" not in self.tasks and "gpio" not in self.tasks
-                and "control" not in self.tasks and not (video and video.command.lease))
+                and "control" not in self.tasks)
 
     def can_stop_debug(self):
-        video = self.tasks.get("video")
-        return ("console" in self.tasks or (video and video.command.lease)
+        return ("console" in self.tasks
                 or (self.connected and "control" not in self.tasks and self.state.get("debug") == "1"))
 
     def can_start_service(self):
@@ -371,10 +379,11 @@ class Panel:
         )
 
     def can_open_video(self):
-        return self.connected and "video" not in self.tasks
+        return self.connected and self.state.get("release") and "video" not in self.tasks
 
     def can_start_camera(self):
-        return self.can_open_video() and self.can_debug()
+        return (self.can_open_video() and self.state.get("camera_tools") == "1"
+                and self.state.get("camera_debug") != "1")
 
     def can_gpio(self):
         return self.connected and self.state.get("release") and "gpio" not in self.tasks
@@ -431,27 +440,44 @@ class Panel:
             self.status_label.configure(text=f"{self.host}   |   Состояние программы неизвестно")
 
     def update_video(self, now):
-        if not self.video:
+        if self.app_video_port is None:
+            if self.connected and self.state.get("camera_tools") != "1":
+                self.camera_status.configure(text="Для проверки камеры нажмите «Загрузить код»")
+            elif self.connected and "video" not in self.tasks:
+                other_session = self.state.get("camera_debug") == "1"
+                self.camera_status.configure(text="Проверка открыта в другом сеансе" if other_session else "")
             return
-        frame = self.video.frame()
+
+        app_available = self.state.get("app_preview") == "1"
+        if app_available and self.app_video is None:
+            self.app_video = Video(self.app_video_port)
+        elif not app_available and self.app_video is not None:
+            self.app_video.stop.set()
+            self.app_video = None
+
+        app_frame = self.app_video.frame() if self.app_video else None
+        camera_frame = self.video.frame() if self.video else None
+        keep_app_frame = app_available and self.frame_from_app and now - self.frame_at < 2
+        frame = app_frame or (None if keep_app_frame else camera_frame)
         if frame:
             self.frame_at, image = frame
+            self.frame_from_app = app_frame is not None
             image.thumbnail((max(1, self.view.winfo_width()), max(1, self.view.winfo_height())),
                             Image.Resampling.BILINEAR)
             self.image = ImageTk.PhotoImage(image)
             self.view.configure(image=self.image, text="")
-        if not self.frame_at:
-            if now - self.video.started > 6:
-                task = self.tasks.get("video")
-                hint = "см. «Операции»" if task and task.command.lease else "проверьте Preview.publish()"
-                self.camera_status.configure(text=f"Кадров пока нет · {hint}")
-            else:
-                self.camera_status.configure(text="Ожидание кадров")
-        elif now - self.frame_at > 3:
-            self.camera_status.configure(text="Кадры прервались")
+        if self.frame_at and now - self.frame_at <= 3:
+            self.camera_status.configure(text="Кадры программы" if self.frame_from_app else "Кадры камеры")
+        elif not app_available and (self.video is None or self.state.get("camera_app") == "1"):
+            self.camera_status.configure(text="Программа ещё не публикует кадры")
+            self.view.configure(image="", text="Ожидание Preview.publish()")
+        elif self.frame_at:
+            self.camera_status.configure(text="Ожидание новых кадров")
             self.view.configure(image="", text="Последний кадр устарел")
+        elif now - self.video_started_at > 6:
+            self.camera_status.configure(text="Кадров пока нет · см. «Операции»")
         else:
-            self.camera_status.configure(text="Видео поступает")
+            self.camera_status.configure(text="Ожидание кадров")
 
     def tick(self):
         now = monotonic()

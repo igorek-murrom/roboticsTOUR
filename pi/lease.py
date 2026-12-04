@@ -1,4 +1,4 @@
-"""Run one interactive Pi process while the control client sends heartbeats."""
+"""Supervise interactive app and diagnostic camera processes over SSH."""
 
 import fcntl
 import os
@@ -11,8 +11,6 @@ import sys
 import time
 
 
-SOCKET_PATH = ".debug.sock"
-LOCK_PATH = ".debug.lock"
 LEASE_TIMEOUT = 8.0
 STOP_TIMEOUT = 3.0
 
@@ -110,26 +108,33 @@ def supervise(runner, arguments, control):
     return 0 if reason == "Stop requested" else 1
 
 
+def lease_paths(mode):
+    name = ".debug" if mode == "app" else ".camera-debug"
+    return Path(f"{name}.lock"), Path(f"{name}.sock")
+
+
 def start(runner, arguments):
-    with open(LOCK_PATH, "a", encoding="utf-8") as lock:
+    mode = arguments[0]
+    lock_path, socket_path = lease_paths(mode)
+    with lock_path.open("a", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print("A debug program or camera preview is already running.", file=sys.stderr)
+            print(f"The {mode} debug lease is already in use.", file=sys.stderr)
             return 1
 
-        socket_path = Path(SOCKET_PATH)
         socket_path.unlink(missing_ok=True)
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
-            control.bind(SOCKET_PATH)
+            control.bind(str(socket_path))
             try:
                 return supervise(runner, arguments, control)
             finally:
                 socket_path.unlink(missing_ok=True)
 
 
-def stop():
-    with open(LOCK_PATH, "a", encoding="utf-8") as lock:
+def stop(mode="app"):
+    lock_path, socket_path = lease_paths(mode)
+    with lock_path.open("a", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             return 0
@@ -141,11 +146,11 @@ def stop():
         # A concurrent start can acquire the lock just before binding the socket.
         for _ in range(10):
             try:
-                control.sendto(b"stop", SOCKET_PATH)
+                control.sendto(b"stop", str(socket_path))
                 return 0
             except (FileNotFoundError, ConnectionRefusedError):
                 time.sleep(0.05)
-    print("The debug control socket is unavailable.", file=sys.stderr)
+    print(f"The {mode} debug control socket is unavailable.", file=sys.stderr)
     return 1
 
 
@@ -153,11 +158,11 @@ def main():
     runner = Path(__file__).resolve().with_name("run")
     os.umask(0o077)
     os.chdir(Path.home() / "robot")
-    if sys.argv[1:] == ["stop"]:
-        return stop()
+    if sys.argv[1:] in (["stop"], ["stop", "app"], ["stop", "camera"]):
+        return stop(sys.argv[2] if len(sys.argv) > 2 else "app")
     if len(sys.argv) > 2 and sys.argv[1] == "start" and sys.argv[2] in {"app", "camera"}:
         return start(runner, sys.argv[2:])
-    print("Usage: lease.py start app|camera [ARGS...] | stop", file=sys.stderr)
+    print("Usage: lease.py start app|camera [ARGS...] | stop [app|camera]", file=sys.stderr)
     return 2
 
 

@@ -4,6 +4,7 @@ import signal
 import socket
 import subprocess
 from collections import deque
+from contextlib import ExitStack
 from http.client import HTTPException
 from io import BytesIO
 from pathlib import Path
@@ -20,10 +21,12 @@ MAX_JPEG_BYTES = 2 * 1024 * 1024
 
 
 class Command:
-    def __init__(self, host, args, *, lease=False, timeout=None, port=None):
+    def __init__(self, host, args, *, lease=False, timeout=None, port=None, app_port=None):
         env = dict(os.environ, ROBOT_HOST=host, ROBOT_BATCH="1")
         if port is not None:
             env["ROBOT_PREVIEW_PORT"] = str(port)
+        if app_port is not None:
+            env["ROBOT_APP_PREVIEW_PORT"] = str(app_port)
         self.args = args
         self.started = monotonic()
         self.timeout = timeout
@@ -103,10 +106,12 @@ class Command:
         return code
 
 
-def local_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def local_ports(count):
+    with ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        return tuple(sock.getsockname()[1] for sock in sockets)
 
 
 def read_mjpeg(stream):
@@ -137,7 +142,6 @@ def read_mjpeg(stream):
 class Video:
     def __init__(self, port):
         self.stop = Event()
-        self.started = monotonic()
         self.frame_lock = Lock()
         self.latest = None
         self.url = f"http://127.0.0.1:{port}/stream.mjpg"

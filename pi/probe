@@ -8,6 +8,15 @@ if [[ -r /proc/device-tree/model ]]; then
     model=$(tr -d '\000' < /proc/device-tree/model)
 fi
 
+camera_tools=0
+if [[ -x $root/current/pi/run ]] && grep -qx '# camera-tools-v1' "$root/current/pi/run"; then
+    camera_tools=1
+fi
+app_preview=0
+if listener=$(ss -H -ltn 'src 127.0.0.1 and sport = :8765' 2>/dev/null) && [[ -n $listener ]]; then
+    app_preview=1
+fi
+
 lock_held() {
     if [[ -r $1 ]] && ! (flock -sn 9) 9< "$1"; then
         printf '1'
@@ -27,6 +36,8 @@ if state=$(systemctl --user show robot.service -p ActiveState -p LoadState 2>/de
     done <<< "$state"
 fi
 
-printf 'reachable=1\nrelease=%s\nservice=%s\nservice_load=%s\nbusy=%s\ndebug=%s\nmodel=%s\n' \
+printf 'reachable=1\nrelease=%s\nservice=%s\nservice_load=%s\nbusy=%s\ndebug=%s\ncamera_tools=%s\ncamera_debug=%s\ncamera_app=%s\napp_preview=%s\nmodel=%s\n' \
     "${active##*/}" "$service" "$service_load" "$(lock_held "$root/.run.lock")" \
-    "$(lock_held "$root/.debug.lock")" "$model"
+    "$(lock_held "$root/.debug.lock")" "$camera_tools" \
+    "$(lock_held "$root/.camera-debug.lock")" "$(lock_held "$root/.camera-app.lock")" \
+    "$app_preview" "$model"
