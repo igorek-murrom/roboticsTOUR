@@ -27,6 +27,7 @@ Set ROBOT_HOST to an SSH alias or user@hostname (default: robot-pi).
   pull [DIRECTORY]              Copy captures from the Pi (default: ./captures)
   start | stop | restart        Control the headless user service
   status | logs                 Show service status or follow its log file
+  logs-clear                    Empty the saved service log
   hotspot [ACTION]              Manage the Pi's Wi-Fi access point
 EOF
 }
@@ -65,6 +66,21 @@ remote() {
         command+=" '$argument'"
     done
     ssh "${ssh_options[@]}" "${options[@]}" "$host" "$command"
+}
+
+remote_x11() {
+    local tty=$1 command=$2
+    shift 2
+    if [[ -z ${DISPLAY:-} ]]; then
+        echo 'No X11 DISPLAY on this computer. Open from an X11/XWayland desktop, or use robotctl preview for video.' >&2
+        return 1
+    fi
+    local setup='if [ -z "${DISPLAY:-}" ]; then
+        echo "SSH did not establish X11 forwarding. Check local xauth and the Pi configuration from robotctl setup." >&2
+        exit 1
+    fi
+    export QT_QPA_PLATFORM=xcb'
+    remote "$tty" -Y -o ControlPath=none -- "$setup"$'\n'"$command" "$@"
 }
 
 release() {
@@ -113,10 +129,7 @@ case "$command" in
             shift
         fi
         if (( forward_x11 )); then
-            remote -T -Y -o ControlPath=none -- \
-                'if [ -z "${DISPLAY:-}" ]; then echo "X11 forwarding unavailable." >&2; exit 1; fi
-                 export QT_QPA_PLATFORM=xcb
-                 exec python3 "$HOME/robot/current/pi/lease.py" start app' "$@"
+            remote_x11 -T 'exec python3 "$HOME/robot/current/pi/lease.py" start app' "$@"
         else
             remote -T -- 'exec python3 "$HOME/robot/current/pi/lease.py" start app' "$@"
         fi
@@ -129,8 +142,7 @@ case "$command" in
         else
             args=(camera "$command" "$@")
         fi
-        remote "${terminal[@]}" -Y -o ControlPath=none -- \
-            'export QT_QPA_PLATFORM=xcb; exec "$HOME/robot/current/pi/run"' "${args[@]}"
+        remote_x11 "${terminal[@]}" 'exec "$HOME/robot/current/pi/run"' "${args[@]}"
         ;;
     preview)
         port=${ROBOT_PREVIEW_PORT:-8765}
@@ -172,6 +184,24 @@ case "$command" in
         ;;
     status) remote -- 'systemctl --user --no-pager status robot.service' ;;
     logs) remote "${terminal[@]}" -- 'exec tail -n 50 -F "$HOME/robot/logs/robot.log"' ;;
+    logs-clear)
+        remote -T -- 'set -e
+            directory=$HOME/robot/logs
+            log=$directory/robot.log
+            if [ ! -d "$HOME/robot" ]; then
+                echo "No robot directory. Run robotctl deploy first." >&2
+                exit 1
+            fi
+            if [ -L "$directory" ] || [ -L "$log" ] ||
+                { [ -e "$log" ] && [ ! -f "$log" ]; }; then
+                echo "Expected a regular log file in the robot log directory." >&2
+                exit 1
+            fi
+            umask 077
+            mkdir -p -- "$directory"
+            truncate --size=0 -- "$log"
+            echo "Service log cleared."'
+        ;;
     hotspot) remote -t -- 'exec "$HOME/robot/current/pi/hotspot"' "$@" ;;
     *) usage >&2; exit 2 ;;
 esac

@@ -40,6 +40,7 @@ fi
 
 case "$mode" in
     app)
+        printf '\n----- Robot app | %s | PID %s -----\n' "$(date -Iseconds)" "$$"
         if [[ -f config/run.sh ]]; then
             exec bash config/run.sh "$@"
         fi

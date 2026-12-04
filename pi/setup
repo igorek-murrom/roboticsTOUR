@@ -29,6 +29,11 @@ fi
 sudo /usr/sbin/sshd -t
 sudo systemctl reload ssh.service
 
+authority=$HOME/.Xauthority
+if [[ ! -e $authority && ! -L $authority ]]; then
+    (umask 077; touch -- "$authority")
+fi
+
 script_dir=$(cd -P -- "$(dirname -- "$0")" && pwd)
 unit_dir=${XDG_CONFIG_HOME:-"$HOME/.config"}/systemd/user
 install -Dm644 "$script_dir/robot.service" "$unit_dir/robot.service"

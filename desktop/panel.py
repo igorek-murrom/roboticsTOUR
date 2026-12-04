@@ -2,11 +2,12 @@
 import os
 import shlex
 from dataclasses import dataclass
+from datetime import datetime
 from time import monotonic
 
 try:
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import messagebox, ttk
 
     from PIL import Image, ImageTk
 
@@ -136,6 +137,12 @@ class Panel:
             self.build_text(self.pages[key], key)
 
     def build_text(self, parent, key):
+        actions = self.row(parent, bottom=6)
+        self.button(actions, "Очистить экран", lambda: self.clear_output(key))
+        self.button(actions, "Копировать", lambda: self.copy_output(key))
+        self.button(actions, "К концу", lambda: self.texts[key].see("end"))
+        if key == "logs":
+            self.button(actions, "Очистить файл на Pi", self.clear_service_log, self.can_clear_service_log)
         region = ttk.Frame(parent)
         region.pack(fill="both", expand=True)
         scroll = ttk.Scrollbar(region)
@@ -145,6 +152,8 @@ class Panel:
                        yscrollcommand=scroll.set, state="disabled")
         text.pack(fill="both", expand=True)
         scroll.configure(command=text.yview)
+        text.tag_configure("run-divider", foreground=MINT)
+        text.bind("<Control-l>", lambda _event: self.clear_output(key))
         self.texts[key] = text
 
     def build_console(self, page):
@@ -205,7 +214,11 @@ class Panel:
         output.configure(state="normal")
         if clear:
             output.delete("1.0", "end")
-        output.insert("end", text)
+        if "-----" in text:
+            for line in text.splitlines(keepends=True):
+                output.insert("end", line, ("run-divider",) if line.startswith("-----") else ())
+        else:
+            output.insert("end", text)
         last_line = int(output.index("end-1c").split(".")[0])
         if last_line > 2200:
             output.delete("1.0", f"{last_line - 2000}.0")
@@ -214,6 +227,39 @@ class Panel:
         if at_bottom or clear:
             output.see("end")
         output.configure(state="disabled")
+
+    def clear_output(self, tab):
+        self.write(tab, "", clear=True)
+        return "break"
+
+    def copy_output(self, tab):
+        output = self.texts[tab]
+        if output.tag_ranges("sel"):
+            text = output.get("sel.first", "sel.last")
+        else:
+            text = output.get("1.0", "end-1c")
+        if text:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+
+    def can_clear_service_log(self):
+        return (self.connected and self.state.get("service_load") == "loaded"
+                and "clear-logs" not in self.tasks)
+
+    def clear_service_log(self):
+        if not self.can_clear_service_log():
+            return
+        if not messagebox.askyesno(
+            "Очистить файл журнала",
+            f"Удалить накопленный лог на {self.host}?",
+            parent=self.root,
+        ):
+            return
+        if self.can_clear_service_log() and self.launch("clear-logs", ("logs-clear",), "ops", timeout=15):
+            self.show_command("ops", ("logs-clear",))
+
+    def show_command(self, tab, args):
+        self.write(tab, f"\n[{datetime.now():%H:%M:%S}] $ robotctl {shlex.join(args)}\n")
 
     def connect(self):
         host = self.address.get().strip()
@@ -271,11 +317,11 @@ class Panel:
     def operation(self, action, *, timeout=20):
         self.tabs.select(self.pages["ops"])
         if self.launch("ops", (action,), "ops", timeout=timeout):
-            self.write("ops", f"\n$ robotctl {action}\n")
+            self.show_command("ops", (action,))
 
     def control(self, action):
         if self.launch("control", (action,), "ops", timeout=25):
-            self.write("ops", f"\n$ robotctl {action}\n")
+            self.show_command("ops", (action,))
             if action != "stop" and self.tabs.select() != str(self.pages["camera"]):
                 self.tabs.select(self.pages["logs"])
 
@@ -289,8 +335,9 @@ class Panel:
             self.write("console", "Нет X11 DISPLAY на ноутбуке. Используйте ручной запуск или вкладку «Камера».\n")
             return
         options = ("--x11",) if x11 else ()
-        if self.launch("console", ("debug", *options, "--", *args), "console", lease=True):
-            self.write("console", f"$ robotctl debug {shlex.join((*options, '--', *args))}\n", clear=True)
+        command = ("debug", *options, "--", *args)
+        if self.launch("console", command, "console", lease=True):
+            self.show_command("console", command)
 
     def stop_debug(self):
         if task := self.tasks.get("console"):
@@ -348,7 +395,7 @@ class Panel:
             options = (pin, "--seconds", "10") if seconds else (pin,)
         args = ("gpio", action, *options)
         if self.launch("gpio", args, "gpio", timeout=24):
-            self.write("gpio", f"$ robotctl {shlex.join(args)}\n", clear=True)
+            self.show_command("gpio", args)
 
     def can_operate(self):
         return self.connected and "ops" not in self.tasks
@@ -510,6 +557,15 @@ class Panel:
             else:
                 if remaining:
                     self.write(task.tab, remaining)
+                if key == "clear-logs":
+                    if code == 0:
+                        if tail := self.tasks.pop("logs", None):
+                            tail.command.cancel()
+                            self.retiring.append(tail.command)
+                        self.clear_output("logs")
+                        self.next_logs = 0.0
+                    else:
+                        self.tabs.select(self.pages["ops"])
                 if key == "video":
                     message = "Видео прервалось · см. «Операции»"
                     if not self.connected:
@@ -534,7 +590,7 @@ class Panel:
             if self.host and now >= self.next_probe and "probe" not in self.tasks:
                 self.start_probe()
             if (self.connected and self.state.get("service_load") == "loaded"
-                    and "logs" not in self.tasks and now >= self.next_logs):
+                    and "logs" not in self.tasks and "clear-logs" not in self.tasks and now >= self.next_logs):
                 self.next_logs = now + 4
                 if self.launch("logs", ("logs",), "logs"):
                     self.write("logs", "", clear=True)
