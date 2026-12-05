@@ -8,7 +8,7 @@ fi
 
 camera=${1:-csi}
 packages=(rsync xauth iw dnsmasq-base python3-venv python3-opencv v4l-utils
-    i2c-tools python3-serial python3-gpiozero python3-lgpio)
+    i2c-tools python3-serial python3-xlib python3-gpiozero python3-lgpio)
 case "$camera" in
     csi|both) packages+=(python3-picamera2 rpicam-apps-lite) ;;
     usb) ;;

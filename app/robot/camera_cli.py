@@ -9,10 +9,10 @@ from time import monotonic
 import cv2
 
 from .calibrate import calibrate_frames
-from .camera import CameraBusy, CameraOptions, CameraTimeout, DiagnosticFrames, open_camera
+from .camera import CameraBusy, CameraOptions, CameraTimeout, open_camera, paced_frames
 from .lifecycle import stop_event
 from .preview import Preview
-from .vision import process_frame
+from .vision import bottom_third, process_frame
 
 
 def output_path(extension):
@@ -31,28 +31,12 @@ def save_image(frame):
 def display_frame(frame, mode):
     if mode == "raw":
         return frame
+    if mode == "bottom":
+        return bottom_third(frame)
     processed = process_frame(frame)
     if mode == "processed":
         return processed
     return cv2.hconcat((frame, processed))
-
-
-def paced_frames(frames, fps, stop):
-    delay = 1 / fps
-    while not stop.is_set():
-        started = monotonic()
-        frame = next(frames, None)
-        if frame is None:
-            return
-        yield frame
-        remaining = max(0, delay - (monotonic() - started))
-        if isinstance(frames, DiagnosticFrames):
-            while remaining > 0 and not stop.is_set():
-                frames.check_priority()
-                stop.wait(min(remaining, 0.1))
-                remaining = delay - (monotonic() - started)
-        else:
-            stop.wait(remaining)
 
 
 def view_frames(frames, mode):
@@ -127,7 +111,7 @@ def parse_args():
     parser.add_argument("--width", type=int, default=320)
     parser.add_argument("--height", type=int, default=240)
     parser.add_argument("--fps", type=float, default=8)
-    parser.add_argument("--mode", choices=("raw", "processed", "both"))
+    parser.add_argument("--mode", choices=("raw", "processed", "both", "bottom"))
     parser.add_argument("--seconds", type=float, default=5, help="Recording duration")
     parser.add_argument("--port", type=int, default=8765, help="Loopback port for preview")
     args = parser.parse_args()

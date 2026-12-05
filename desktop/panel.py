@@ -158,13 +158,13 @@ class Panel:
 
     def build_console(self, page):
         row = self.row(page, bottom=7)
-        ttk.Label(row, text="Аргументы main.py").pack(side="left", padx=(0, 7))
+        ttk.Label(row, text="Аргументы программы").pack(side="left", padx=(0, 7))
         self.arguments = ttk.Entry(row, width=23)
         self.arguments.pack(side="left", padx=(0, 8))
         self.button(row, "Ручной запуск", lambda: self.debug(False), self.can_debug, accent=True)
         self.button(row, "Запуск с X11", lambda: self.debug(True), self.can_debug)
         self.button(row, "Стоп отладки", self.stop_debug, self.can_stop_debug)
-        ttk.Label(page, text="Вывод ручного запуска. Окна imshow открываются отдельно.",
+        ttk.Label(page, text="Стрелки или WASD для ручного управления. Добавьте --task для запуска задания. Esc — выход.",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
 
     def build_camera(self, page):
@@ -176,7 +176,7 @@ class Panel:
         self.device.pack(side="left", padx=(0, 10))
         self.size = self.select(row, "Размер", ("320×240", "640×480"), 8)
         self.fps = self.select(row, "Кадр/с", ("4", "8", "12", "16", "24"), 4)
-        self.mode = self.select(row, "Кадры", ("both", "raw", "processed"), 9)
+        self.mode = self.select(row, "Кадры", ("both", "raw", "processed", "bottom"), 9)
         row = self.row(page, bottom=9)
         self.button(row, "Проверка камеры", lambda: self.start_video(True), self.can_start_camera, accent=True)
         self.button(row, "Кадры программы", lambda: self.start_video(False), self.can_open_video)
@@ -453,8 +453,9 @@ class Panel:
     def connection_failed(self, reason):
         if self.connected:
             self.root.bell()
-            self.write("ops", f"Связь с {self.host} потеряна. Состояние платы неизвестно.\n")
-            for key in ("console", "video", "logs"):
+            self.write("ops", f"Проверка SSH для {self.host} не прошла. Состояние платы неизвестно.\n")
+            # The manual run has its own SSH session and heartbeat.
+            for key in ("video", "logs"):
                 if key in self.tasks:
                     self.tasks[key].command.cancel()
             self.clear_video("Связь потеряна")
@@ -482,7 +483,7 @@ class Panel:
         else:
             message = "Подключаюсь…"
             if self.failure:
-                message = "Связь потеряна" if self.was_connected else "SSH недоступен"
+                message = "Проверка SSH не прошла" if self.was_connected else "SSH недоступен"
             self.link_label.configure(text=message, foreground=RED if self.failure else AMBER)
             self.status_label.configure(text=f"{self.host}   |   Состояние программы неизвестно")
 
@@ -578,6 +579,8 @@ class Panel:
                         result = "Истекло время ожидания"
                     elif command.cancelled_at is not None:
                         result = "Остановлено"
+                    elif code == 255 and key == "console":
+                        result = "Сеанс SSH прервался"
                     else:
                         result = "Готово" if code == 0 else f"Завершено, код {code}"
                     self.write(task.tab, f"\n[{result}]\n")

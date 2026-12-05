@@ -39,6 +39,24 @@ class DiagnosticFrames:
         return next(self.frames)
 
 
+def paced_frames(frames, fps, stop):
+    delay = 1 / fps
+    while not stop.is_set():
+        started = monotonic()
+        frame = next(frames, None)
+        if frame is None:
+            return
+        yield frame
+        remaining = max(0, delay - (monotonic() - started))
+        if isinstance(frames, DiagnosticFrames):
+            while remaining > 0 and not stop.is_set():
+                frames.check_priority()
+                stop.wait(min(remaining, 0.1))
+                remaining = delay - (monotonic() - started)
+        else:
+            stop.wait(remaining)
+
+
 @contextmanager
 def open_camera(options: CameraOptions, *, diagnostic=False):
     """Yield BGR frames. Hardware capture through the launcher gives the app priority."""

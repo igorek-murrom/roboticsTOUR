@@ -44,7 +44,7 @@ case "$mode" in
         if [[ -f config/run.sh ]]; then
             exec bash config/run.sh "$@"
         fi
-        exec python3 main.py "$@"
+        exec python3 -m robot.runner "$@"
         ;;
     camera) exec python3 -m robot.camera_cli "$@" ;;
     gpio) exec python3 -m robot.gpio "$@" ;;

@@ -1,75 +1,107 @@
-import argparse
+import time
+
+import cv2
 import logging
-import os
-from pathlib import Path
-
-from robot.gpio import DEFAULT_CONFIG, Pins
-from robot.lifecycle import stop_event, wait_for_button, wait_for_start
+from robot.navigation import guess_turn
+from robot.vision import draw_camera_status, guess_color
 
 
-def show_camera(source, stop):
-    import cv2
-
-    from robot.camera import CameraOptions, open_camera
-    from robot.camera_cli import paced_frames
-
-    cv2.setNumThreads(1)
-    options = CameraOptions(source=source)
-    window = "Robot camera (q / Esc)"
-    try:
-        with open_camera(options) as camera:
-            for index, frame in enumerate(paced_frames(camera, options.fps, stop)):
-                # Insert your frame processing here before displaying the result.
-                cv2.imshow(window, frame)
-                key = cv2.waitKey(1) & 0xFF
-                if index == 0:
-                    logging.info("Displaying %s camera in X11", source)
-                if key in (27, ord("q")) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
-                    break
-    except cv2.error as error:
-        raise RuntimeError(f"OpenCV window failed: {error}") from error
-    finally:
-        cv2.destroyAllWindows()
+def millis():
+    return time.monotonic_ns() // 1_000_000
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Robot program")
-    start = parser.add_mutually_exclusive_group()
-    start.add_argument("--start-pin", type=int, help="BCM GPIO for a button to GND")
-    start.add_argument("--start-button", help="Name of the button in the GPIO config")
-    parser.add_argument("--pins", type=Path, default=DEFAULT_CONFIG, help="GPIO config file")
-    parser.add_argument("--camera-source", choices=("csi", "usb", "synthetic"), default="csi",
-                        help="Camera shown when running with X11")
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    stop = stop_event()
+def main(robot):
+    # Один раз готовим настройки и ждём первый пакет Mega.
+    vision = robot.vision.copy()
+    upside_down = vision.pop("upside_down")
+    bottom_fraction = vision.pop("bottom_fraction")
+    # Сначала ждём Mega, чтобы стартовый кадр не лежал в памяти во время ожидания.
+    robot.read_serial(wait=True)
 
-    try:
-        if args.start_pin is not None and not wait_for_start(args.start_pin, stop):
-            return
-        if args.start_button:
-            with Pins.load(args.pins).button(args.start_button) as button:
-                logging.info("Waiting for start button %s", args.start_button)
-                if not wait_for_button(button, stop):
-                    return
-    except (OSError, RuntimeError, ValueError) as error:
-        parser.exit(1, f"GPIO: {error}\n")
-    if stop.is_set():
-        return
+    confirm_ms = 6_000    # Сколько ждём подтверждения после метки.
+    distance_ratio = 2.0  # Любой дальномер должен видеть хотя бы вдвое дальше другого.
+    turn_ms = 3_000       # Сколько длится поворот.
 
-    logging.info("Robot program started")
-    try:
-        if os.environ.get("DISPLAY"):
-            show_camera(args.camera_source, stop)
-        else:
-            # Replace this wait with the headless task loop.
-            stop.wait()
-    except (ImportError, OSError, RuntimeError) as error:
-        parser.exit(1, f"Camera: {error}\n")
-    finally:
-        # Release your drivers and turn off outputs here.
-        logging.info("Robot program stopped")
+    state = "straight"
+    marker_seen_at = 0
+    turn_started_at = None
+    last_color = None
+
+    # Как void loop() в Arduino. Esc, Q или пробел завершат цикл в окне X11.
+    while not robot.stopped:
+        frame = robot.read_frame()  # Один кадр для распознавания и окна.
+        if frame is None:
+            break
+
+        if upside_down:
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
+        height = frame.shape[0]
+        bottom = frame[height - max(1, round(height * bottom_fraction)):]
+        color, shares, mask = guess_color(bottom, **vision)
+        fresh = robot.read_serial(fresh=True)
+        telemetry = robot.telemetry
+
+        opening = False
+        if fresh is not None:
+            _, d1, d2 = fresh  # D1 справа, D2 слева.
+            opening = guess_turn(d2, d1, ratio=distance_ratio) is not None
+
+        now = millis()
+        # Новую метку принимаем только на прямой. Старую ждём, пока она уйдёт из кадра.
+        if state == "straight" and color != last_color:
+            logging.info(color)
+            last_color = color
+            if color in ("green", "blue"):
+                state = color
+                marker_seen_at = now
+                turn_started_at = None
+
+        if state == "straight":
+            robot.move(100, 100)
+        elif state == "green":
+            # Ждём развилку на 60, затем поворачиваем налево.
+            if turn_started_at is None:
+                if now - marker_seen_at >= confirm_ms:
+                    state = "straight"
+                    robot.move(100, 100)
+                elif d2 > d1 * 2:
+                    turn_started_at = now
+                    robot.move(45, 100)
+                else:
+                    robot.move(80, 80)
+            elif now - turn_started_at < turn_ms:
+                robot.move(45, 100)
+            else:
+                state = "straight"
+                robot.move(100, 100)
+        elif state == "blue":
+            # Ждём развилку на 60, затем поворачиваем направо.
+            if turn_started_at is None:
+                if now - marker_seen_at >= confirm_ms:
+                    state = "straight"
+                    robot.move(100, 100)
+                elif d1 > d2 * 2:
+                    turn_started_at = now
+                    robot.move(100, 45)
+                else:
+                    robot.move(80, 80)
+            elif now - turn_started_at < turn_ms:
+                robot.move(100, 45)
+            else:
+                state = "straight"
+                robot.move(100, 100)
+
+        robot.send_serial()
+
+        image = draw_camera_status(bottom, color, shares, telemetry=telemetry,
+                                   powers=robot.sent_powers, mask=mask if robot.show_mask else None)
+        robot.show_frame(image)  # Здесь явно передаём готовый кадр в окно.
+
+    robot.stop_motors()
+    robot.send_serial()
 
 
 if __name__ == "__main__":
-    main()
+    from robot.runner import run
+
+    run(main)

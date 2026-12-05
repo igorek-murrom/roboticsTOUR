@@ -46,7 +46,7 @@ import importlib.util
 import sys
 
 print(sys.executable, sys.version.split()[0])
-for module in ("cv2", "picamera2", "gpiozero", "serial"):
+for module in ("cv2", "picamera2", "gpiozero", "serial", "Xlib"):
     print(module, "available" if importlib.util.find_spec(module) else "missing")
 if importlib.util.find_spec("cv2"):
     import cv2

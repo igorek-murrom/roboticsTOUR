@@ -65,7 +65,8 @@ remote() {
         argument=${argument//\'/\'\\\'\'}
         command+=" '$argument'"
     done
-    ssh "${ssh_options[@]}" "${options[@]}" "$host" "$command"
+    # Command-specific SSH values take precedence over the shared defaults.
+    ssh "${options[@]}" "${ssh_options[@]}" "$host" "$command"
 }
 
 remote_x11() {
@@ -80,7 +81,8 @@ remote_x11() {
         exit 1
     fi
     export QT_QPA_PLATFORM=xcb'
-    remote "$tty" -Y -o ControlPath=none -- "$setup"$'\n'"$command" "$@"
+    remote "$tty" -Y -o ControlPath=none -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
+        -- "$setup"$'\n'"$command" "$@"
 }
 
 release() {
