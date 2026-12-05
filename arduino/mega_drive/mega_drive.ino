@@ -23,9 +23,35 @@ constexpr uint8_t standbyPin = 30;
 constexpr uint32_t serialBaud = 115200;
 constexpr uint32_t commandTimeoutMs = 500;
 constexpr uint32_t telemetryPeriodMs = 100;
+constexpr uint32_t buttonDebounceMs = 20;
 constexpr int maxPower = 100;
 constexpr int maxDuty = 255;
 
+struct Button {
+  explicit Button(uint8_t inputPin) : pin(inputPin) {}
+
+  void begin() {
+    pinMode(pin, INPUT_PULLUP);
+    rawPressed = pressed = digitalRead(pin) == LOW;
+  }
+
+  void poll(uint32_t now) {
+    const bool reading = digitalRead(pin) == LOW;
+    if (reading != rawPressed) {
+      rawPressed = reading;
+      changedAt = now;
+    }
+    if (now - changedAt >= buttonDebounceMs) pressed = rawPressed;
+  }
+
+  uint8_t pin;
+  uint32_t changedAt = 0;
+  bool rawPressed = false;
+  bool pressed = false;
+};
+
+Button button31(31);
+Button button32(32);
 Powers applied{};
 uint32_t lastCommandMs = 0;
 uint32_t lastTelemetryMs = 0;
@@ -114,14 +140,18 @@ void receiveByte(char byte) {
 
 void sendTelemetry() {
   const uint32_t now = millis();
-  if (now - lastTelemetryMs < telemetryPeriodMs || Serial.availableForWrite() < 24) return;
+  if (now - lastTelemetryMs < telemetryPeriodMs || Serial.availableForWrite() < 28) return;
   lastTelemetryMs = now;
   const auto values = Sensors::read();
   Serial.print(values.color);
   Serial.print(',');
   Serial.print(values.distance1);
   Serial.print(',');
-  Serial.println(values.distance2);
+  Serial.print(values.distance2);
+  Serial.print(',');
+  Serial.print(button31.pressed ? 1 : 0);
+  Serial.print(',');
+  Serial.println(button32.pressed ? 1 : 0);
 }
 
 }  // namespace
@@ -131,17 +161,22 @@ void setup() {
   pinMode(standbyPin, OUTPUT);
   configureMotor(leftMotor);
   configureMotor(rightMotor);
+  button31.begin();
+  button32.begin();
   Serial.begin(serialBaud);
   Sensors::begin();
 }
 
 void loop() {
-  if ((applied.left != 0 || applied.right != 0) && millis() - lastCommandMs >= commandTimeoutMs) {
+  const uint32_t now = millis();
+  if ((applied.left != 0 || applied.right != 0) && now - lastCommandMs >= commandTimeoutMs) {
     applyPowers({0, 0});
     // Drop any half-received command from before the interruption.
     discardLine = discardLine || commandLength != 0;
     commandLength = 0;
   }
+  button31.poll(now);
+  button32.poll(now);
 
   // A bounded batch lets the timeout run even when data keeps arriving.
   for (int pending = Serial.available(); pending > 0; --pending) {

@@ -1,0 +1,10 @@
+[Unit]
+Description=Sample Robot Pi health after boot and while disconnected
+
+[Timer]
+OnStartupSec=10s
+OnUnitInactiveSec=20s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

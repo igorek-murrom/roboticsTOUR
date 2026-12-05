@@ -1,0 +1,7 @@
+[Unit]
+Description=Save Robot Pi diagnostics to the SD card
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/robot/health-log
+TimeoutStartSec=15s

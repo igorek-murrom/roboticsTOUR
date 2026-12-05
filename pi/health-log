@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+log_dir=$HOME/robot/logs
+log=$log_dir/pi-health.log
+cursor=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/robot-health.cursor
+mkdir -p -- "$log_dir"
+
+# Keep the current log and one previous file on the same filesystem.
+if [[ -f $log ]] && (( $(stat -c %s -- "$log") >= 2 * 1024 * 1024 )); then
+    mv -f -- "$log" "$log.1"
+fi
+
+{
+    read -r uptime_seconds _ < /proc/uptime
+    printf '\n[%s] boot=%s uptime=%ss\n' "$(date --iso-8601=seconds)" \
+        "$(cat /proc/sys/kernel/random/boot_id)" "$uptime_seconds"
+    printf 'load: %s\n' "$(cat /proc/loadavg)"
+    awk '/^(MemAvailable|SwapFree):/ { print }' /proc/meminfo
+    df -Ph / | awk 'NR == 2 { print "root: free=" $4 ", used=" $5 }'
+    if command -v vcgencmd >/dev/null; then
+        timeout 2s vcgencmd measure_temp || true
+        timeout 2s vcgencmd get_throttled || true
+    fi
+
+    printf 'SSH=%s Wi-Fi manager=%s mDNS=%s\n' \
+        "$(systemctl is-active ssh.service || true)" \
+        "$(systemctl is-active NetworkManager.service || true)" \
+        "$(systemctl is-active avahi-daemon.service || true)"
+    printf 'Interface state and addresses:\n'
+    ip -br addr || true
+    ip -4 route show default || true
+    awk '/^[[:space:]]*[^:]+:/ && NR > 2 { print "wireless:", $1, "quality=" $3, "signal=" $4 }' /proc/net/wireless || true
+    ss -H -ltn 'sport = :22' || true
+
+    # Copy new link and kernel events out of the volatile system journal.
+    journalctl --system --boot --quiet --no-pager --output=short-monotonic --cursor-file="$cursor" \
+        _SYSTEMD_UNIT=NetworkManager.service _SYSTEMD_UNIT=wpa_supplicant.service \
+        _SYSTEMD_UNIT=avahi-daemon.service _SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel 2>&1 |
+        awk '!/sshd(-session)?\[[0-9]+\]: (Accepted publickey |pam_unix\(sshd:session\): session (opened|closed))/' ||
+        printf 'Unable to read the system journal.\n'
+} >> "$log"
+
+# Keep the last completed sample on the card if the Pi loses power.
+sync -d "$log"

@@ -23,10 +23,9 @@ SLOW_OPERATION = 0.5
 class Robot:
     """Explicit operations for the user's task."""
 
-    def __init__(self, resources, camera, connection, stop, window, vision, show_mask, *, preview=False):
+    def __init__(self, resources, camera, link, stop, window, vision, show_mask, *, preview=False):
         self._resources = resources
         self._camera = camera
-        self._connection = connection
         self._stop = stop
         self._window = window
         self._window_open = False
@@ -34,14 +33,14 @@ class Robot:
         self._preview_enabled = preview
         self._preview = None
         self._frames = None
-        self._link = None
+        self._link = link
         self._powers = STOPPED
         self.vision = vision
         self.show_mask = show_mask
 
     @property
     def stopped(self):
-        return self._stop.is_set()
+        return self._stop.is_set() or (self._link is not None and self._link.stop_requested)
 
     def read_frame(self):
         """Get one BGR frame, opening the camera on the first request."""
@@ -94,9 +93,6 @@ class Robot:
         """Read packets. With fresh=True, return only a packet parsed on this call."""
         if self.stopped:
             return None
-        if self._connection is not None:
-            self._link = self._resources.enter_context(self._connection)
-            self._connection = None
         if self._link is None:
             return None
         if wait:
@@ -106,6 +102,11 @@ class Robot:
     @property
     def telemetry(self):
         return self._link.telemetry if self._link is not None else None
+
+    @property
+    def buttons(self):
+        """Return the two Mega buttons (D31, D32) from the latest packet."""
+        return self._link.buttons if self._link is not None else None
 
     @property
     def distances(self):
@@ -207,10 +208,17 @@ def run_manual(cv2, options, vision, stop, connection, power, window, show_mask)
 
 
 def run_task(task, options, vision, stop, connection, window, show_mask, *, preview=False):
-    with ExitStack() as resources:
-        robot = Robot(resources, options, connection, stop, window, vision, show_mask, preview=preview)
+    with connection as link:
         try:
-            task(robot)
+            while not stop.is_set():
+                if link is not None and not link.wait_for_mega_start():
+                    break
+                # Each run gets a fresh task and camera. Keep the port open to listen for D32.
+                with ExitStack() as resources:
+                    robot = Robot(resources, options, link, stop, window, vision, show_mask, preview=preview)
+                    task(robot)
+                if link is None or not link.stop_requested:
+                    break
         except Exception as error:
             logging.exception("Task failed")
             raise RuntimeError(str(error)) from error
