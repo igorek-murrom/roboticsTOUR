@@ -164,6 +164,9 @@ class Panel:
         self.button(row, "Ручной запуск", lambda: self.debug(False), self.can_debug, accent=True)
         self.button(row, "Запуск с X11", lambda: self.debug(True), self.can_debug)
         self.button(row, "Стоп отладки", self.stop_debug, self.can_stop_debug)
+        row = self.row(page, bottom=7)
+        self.button(row, "Сохранить для автозапуска", self.save_autostart,
+                    lambda: self.connected and self.state.get("release") and "autostart" not in self.tasks)
         ttk.Label(page, text="Стрелки или WASD для ручного управления. Добавьте --task для запуска задания. Esc — выход.",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
 
@@ -339,6 +342,16 @@ class Panel:
         if self.launch("console", command, "console", lease=True):
             self.show_command("console", command)
 
+    def save_autostart(self):
+        try:
+            args = shlex.split(self.arguments.get())
+        except ValueError as error:
+            self.write("console", f"Аргументы программы: {error}\n")
+            return
+        command = ("autostart", "set", *args)
+        if self.launch("autostart", command, "console", timeout=15):
+            self.show_command("console", command)
+
     def stop_debug(self):
         if task := self.tasks.get("console"):
             task.command.cancel()
@@ -404,7 +417,8 @@ class Panel:
         return self.can_operate() and self.state.get("release")
 
     def can_debug(self):
-        return (self.connected and self.state.get("release") and self.state.get("busy") == "0"
+        return (self.connected and self.state.get("release") and self.state.get("debug") == "0"
+                and (self.state.get("busy") == "0" or self.state.get("service") == "active")
                 and "console" not in self.tasks and "gpio" not in self.tasks
                 and "control" not in self.tasks)
 
@@ -413,7 +427,7 @@ class Panel:
                 or (self.connected and "control" not in self.tasks and self.state.get("debug") == "1"))
 
     def can_start_service(self):
-        return self.can_debug() and self.state.get("service_load") == "loaded"
+        return self.can_debug() and self.state.get("busy") == "0" and self.state.get("service_load") == "loaded"
 
     def can_stop_service(self):
         return (self.connected and "control" not in self.tasks and self.state.get("service_load") == "loaded"
@@ -436,7 +450,7 @@ class Panel:
         return self.connected and self.state.get("release") and "gpio" not in self.tasks
 
     def can_gpio_test(self):
-        return self.can_gpio() and self.can_debug()
+        return self.can_gpio() and self.can_debug() and self.state.get("busy") == "0"
 
     def handle_probe(self, task, code):
         state = dict(line.split("=", 1) for line in task.output.splitlines() if "=" in line)

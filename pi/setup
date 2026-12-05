@@ -37,6 +37,7 @@ fi
 script_dir=$(cd -P -- "$(dirname -- "$0")" && pwd)
 unit_dir=${XDG_CONFIG_HOME:-"$HOME/.config"}/systemd/user
 install -Dm644 "$script_dir/robot.service" "$unit_dir/robot.service"
+install -Dm644 "$script_dir/autostart.py" "$HOME/robot/config/autostart.py"
 install -Dm644 "$script_dir/health-log" "$HOME/robot/health-log"
 install -Dm644 "$script_dir/robot-health.service" "$unit_dir/robot-health.service"
 install -Dm644 "$script_dir/robot-health.timer" "$unit_dir/robot-health.timer"

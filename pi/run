@@ -22,7 +22,7 @@ if [[ $mode == gpio ]]; then
 fi
 
 case "$mode" in
-    app|gpio)
+    app|debug-app|gpio)
         lock=.run.lock
         busy='The program or a GPIO test is already running. Stop it first.'
         ;;
@@ -33,13 +33,17 @@ case "$mode" in
     *) echo "Unknown launch mode: $mode" >&2; exit 2 ;;
 esac
 exec 9>"$ROBOT_ROOT/$lock"
-if ! flock -n 9; then
+lock_wait=(-n)
+if [[ $mode == debug-app ]]; then
+    lock_wait=(-w 10)
+fi
+if ! flock "${lock_wait[@]}" 9; then
     echo "$busy" >&2
     exit 1
 fi
 
 case "$mode" in
-    app)
+    app|debug-app)
         printf '\n----- Robot app | %s | PID %s -----\n' "$(date -Iseconds)" "$$"
         if [[ -f config/run.sh ]]; then
             exec bash config/run.sh "$@"

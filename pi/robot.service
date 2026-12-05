@@ -1,11 +1,14 @@
 [Unit]
 Description=Robotics Tournament robot
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-ExecStart=%h/robot/current/pi/run app
+ExecStart=/usr/bin/python3 %h/robot/config/autostart.py run
 WorkingDirectory=%h/robot
 TimeoutStopSec=10
+Restart=always
+RestartSec=2s
 StandardOutput=append:%h/robot/logs/robot.log
 StandardError=inherit
 

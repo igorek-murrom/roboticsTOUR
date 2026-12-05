@@ -35,14 +35,15 @@ def parse_telemetry(line):
 
 
 class SerialLink:
-    def __init__(self, port, stop, distance_log=None):
+    def __init__(self, port, stop, distance_log=None, *, require_start_release=False):
         self.port = port
         self.stop = stop
         self.distance_log = distance_log
         self._command = (0.0, STOPPED)
         self._telemetry = (0.0, None, None)
         self._start_pressed = False
-        self._d32_pressed = False
+        # At boot, require a release before accepting a new press of a held button.
+        self._d32_pressed = require_start_release
         self.stop_requested = False
         self._pending = b""
         self._discard_line = False
@@ -80,7 +81,7 @@ class SerialLink:
         # A USB-connected Mega may reboot when the port opens. Wait until it is sending packets.
         deadline = monotonic() + CONTROLLER_START_TIMEOUT
         while not self.stop.is_set():
-            if (self.read() if poll else self.telemetry) is not None:
+            if (self.read(fresh=True) if poll else self.telemetry) is not None:
                 return True
             if self.stop.wait(SEND_INTERVAL):
                 return False
@@ -91,12 +92,17 @@ class SerialLink:
     def wait_for_mega_start(self):
         if not self.wait_ready(poll=True):
             return False
+        if self.stop.is_set():
+            return False
+        # Answer the first packet immediately, even before anyone presses D32.
+        self._send(STOPPED)
+        logging.info("Sent first zero-power command to Mega before start")
         while not self.stop.is_set():
             logging.info("Waiting for Mega start button D32")
             while not self._start_pressed:
                 if self.stop.wait(SEND_INTERVAL):
                     return False
-                self.read()
+                self._standby_heartbeat()
             self._start_pressed = False
             self.stop_requested = False
             deadline = monotonic() + START_DELAY
@@ -108,8 +114,13 @@ class SerialLink:
                     return not self.stop.is_set()
                 if self.stop.wait(min(SEND_INTERVAL, remaining)):
                     return False
-                self.read()
+                self._standby_heartbeat()
         return False
+
+    def _standby_heartbeat(self):
+        # A fresh packet confirms the Mega has booted. Reply with zero motor power.
+        if self.read(fresh=True) is not None and not self.stop.is_set():
+            self._send(STOPPED)
 
     def _send(self, powers):
         first, second = powers
@@ -193,7 +204,7 @@ class SerialLink:
 
 
 @contextmanager
-def open_serial(device, baud, stop, captures=None, *, automatic=True):
+def open_serial(device, baud, stop, captures=None, *, automatic=True, require_start_release=False):
     try:
         import serial
 
@@ -212,7 +223,7 @@ def open_serial(device, baud, stop, captures=None, *, automatic=True):
             distance_log = csv.writer(file)
             distance_log.writerow(("elapsed_s", "distance1_mm", "distance2_mm", "left_power", "right_power"))
             logging.info("Recording distances to %s", path)
-        link = SerialLink(port, stop, distance_log)
+        link = SerialLink(port, stop, distance_log, require_start_release=require_start_release)
         thread = None
         if automatic:
             thread = Thread(target=link.run, name="robot-serial")

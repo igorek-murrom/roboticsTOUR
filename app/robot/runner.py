@@ -226,8 +226,8 @@ def run_task(task, options, vision, stop, connection, window, show_mask, *, prev
             stop.set()
 
 
-def run(task=None):
-    parser = argparse.ArgumentParser(description="Robot program")
+def argument_parser(*, add_help=True):
+    parser = argparse.ArgumentParser(description="Robot program", add_help=add_help)
     start = parser.add_mutually_exclusive_group()
     start.add_argument("--start-pin", type=int, help="BCM GPIO for a button to GND")
     start.add_argument("--start-button", help="Name of the button in the GPIO config")
@@ -245,6 +245,27 @@ def run(task=None):
     serial.add_argument("--no-serial", action="store_true", help="Run without opening a serial port")
     parser.add_argument("--serial-baud", type=int, help="Override the Serial baud rate")
     parser.add_argument("--power", type=int, help=f"Override the manual power (0–{POWER_LIMIT})")
+    return parser
+
+
+def load_settings(args):
+    with args.settings.open("rb") as file:
+        settings = tomllib.load(file)
+    serial_settings = settings["serial"]
+    serial_port = args.serial_port if args.serial_port is not None else serial_settings["port"]
+    baud = args.serial_baud if args.serial_baud is not None else serial_settings["baud"]
+    power = args.power if args.power is not None else serial_settings["manual_power"]
+    if not isinstance(serial_port, str) or not serial_port:
+        raise ValueError("Serial port must be a non-empty path")
+    if type(baud) is not int or baud <= 0:
+        raise ValueError("Serial baud rate must be a positive integer")
+    if type(power) is not int or not 0 <= power <= POWER_LIMIT:
+        raise ValueError(f"Manual power must be an integer between 0 and {POWER_LIMIT}")
+    return settings, serial_port, baud, power
+
+
+def run(task=None):
+    parser = argument_parser()
     args = parser.parse_args()
 
     if args.preview and not args.task:
@@ -257,18 +278,7 @@ def run(task=None):
         task = None
 
     try:
-        with args.settings.open("rb") as file:
-            settings = tomllib.load(file)
-        serial_settings = settings["serial"]
-        serial_port = args.serial_port if args.serial_port is not None else serial_settings["port"]
-        baud = args.serial_baud if args.serial_baud is not None else serial_settings["baud"]
-        power = args.power if args.power is not None else serial_settings["manual_power"]
-        if not isinstance(serial_port, str) or not serial_port:
-            raise ValueError("Serial port must be a non-empty path")
-        if type(baud) is not int or baud <= 0:
-            raise ValueError("Serial baud rate must be a positive integer")
-        if type(power) is not int or not 0 <= power <= POWER_LIMIT:
-            raise ValueError(f"Manual power must be an integer between 0 and {POWER_LIMIT}")
+        settings, serial_port, baud, power = load_settings(args)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(f"{args.settings}: {error}")
 
@@ -292,7 +302,8 @@ def run(task=None):
     camera_enabled = x11 or args.detect or args.task
     use_serial = not args.no_serial and (camera_enabled or args.serial_port is not None)
     captures = Path(os.environ.get("ROBOT_ROOT", APP_DIR.parent)) / "captures"
-    connection = (open_serial(serial_port, baud, stop, captures, automatic=task is None)
+    connection = (open_serial(serial_port, baud, stop, captures, automatic=task is None,
+                              require_start_release=os.environ.get("ROBOT_AUTOSTART") == "1")
                   if use_serial else nullcontext())
 
     logging.info("Robot program started")

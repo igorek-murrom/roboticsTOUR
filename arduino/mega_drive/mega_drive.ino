@@ -54,6 +54,7 @@ Button button31(31);
 Button button32(32);
 Powers applied{};
 uint32_t lastCommandMs = 0;
+bool commandActive = false;
 uint32_t lastTelemetryMs = 0;
 char commandLine[sizeof("-100,-100\r") - 1];
 size_t commandLength = 0;
@@ -125,6 +126,8 @@ void receiveByte(char byte) {
     Powers powers{};
     if (!discardLine && readCommand(powers)) {
       lastCommandMs = millis();
+      commandActive = true;
+      digitalWrite(LED_BUILTIN, HIGH);  // Latch the Pi link indicator until reset.
       applyPowers(powers);
     }
     commandLength = 0;
@@ -157,6 +160,9 @@ void sendTelemetry() {
 }  // namespace
 
 void setup() {
+  digitalWrite(LED_BUILTIN, LOW);
+  pinMode(LED_BUILTIN, OUTPUT);
+
   digitalWrite(standbyPin, LOW);
   pinMode(standbyPin, OUTPUT);
   configureMotor(leftMotor);
@@ -169,7 +175,8 @@ void setup() {
 
 void loop() {
   const uint32_t now = millis();
-  if ((applied.left != 0 || applied.right != 0) && now - lastCommandMs >= commandTimeoutMs) {
+  if (commandActive && now - lastCommandMs >= commandTimeoutMs) {
+    commandActive = false;
     applyPowers({0, 0});
     // Drop any half-received command from before the interruption.
     discardLine = discardLine || commandLength != 0;

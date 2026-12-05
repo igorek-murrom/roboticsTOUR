@@ -94,6 +94,12 @@ def supervise(runner, arguments, control):
                 if heartbeat and reason is None:
                     deadline = time.monotonic() + LEASE_TIMEOUT
                     if process is None:
+                        if arguments[0] == "app":
+                            # The lease already holds .debug.lock. The service will wait for it on restart.
+                            service = ["systemctl", "--user"]
+                            if subprocess.run([*service, "is-active", "--quiet", "robot.service"]).returncode == 0:
+                                subprocess.run([*service, "kill", "--signal=SIGTERM", "robot.service"])
+                            arguments = ["debug-app", *arguments[1:]]
                         # The program does not share the control channel on stdin.
                         process = subprocess.Popen(
                             [runner, *arguments],

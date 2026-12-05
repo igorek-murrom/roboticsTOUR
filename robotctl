@@ -26,6 +26,7 @@ Set ROBOT_HOST to an SSH alias or user@hostname (default: robot-pi).
   record [CAMERA OPTIONS]       Record a short video in captures/
   pull [DIRECTORY]              Copy captures from the Pi (default: ./captures)
   start | stop | restart        Control the headless user service
+  autostart show|set [ARGS...]   Show or save task flags for boot
   status | logs                 Show service status or follow its log file
   logs-clear                    Empty the saved service log
   hotspot [ACTION]              Manage the Pi's Wi-Fi access point
@@ -184,6 +185,7 @@ case "$command" in
     start|stop|restart)
         remote -- 'systemctl --user' "$command" robot.service
         ;;
+    autostart) remote -- 'exec python3 "$HOME/robot/current/pi/autostart.py"' "$@" ;;
     status) remote -- 'systemctl --user --no-pager status robot.service' ;;
     logs) remote "${terminal[@]}" -- 'exec tail -n 50 -F "$HOME/robot/logs/robot.log"' ;;
     logs-clear)
